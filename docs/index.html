@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nilai Siswa</title>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--fg:#1b1f24;--line:#d5d9df;--ac:#2457c5;--ok:#1a8f4c;--bad:#c93a3a}
+@media(prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--line:#343a43;--ac:#7aa2ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+header{padding:12px 16px;background:var(--ac);color:#fff;font-weight:600;display:flex;justify-content:space-between}header a{color:#fff}
+main{max-width:640px;margin:auto;padding:12px}.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
+input,button{font:inherit;padding:10px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;margin:4px 0}
+button{background:var(--ac);color:#fff;border:0;cursor:pointer}button.g{background:transparent;color:var(--ac);border:1px solid var(--ac);width:auto;padding:6px 10px}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:6px;text-align:left}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(70px,1fr));gap:6px}.c{border:1px solid var(--line);border-radius:6px;padding:4px;text-align:center}.c.s{border-color:var(--bad);background:#c93a3a22}
+.ok{color:var(--ok)}.bad{color:var(--bad)}img{max-width:100%;border-radius:6px}#e{color:var(--bad)}.m{opacity:.7}
+</style></head><body>
+<header><span>Nilai Siswa</span><a href="#" id="out" hidden>Keluar</a></header><main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script>
+const C = window.CONFIG, sb = supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+const $ = (s) => document.querySelector(s), app = $("#app");
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function login(pesan = "") {
+  $("#out").hidden = true;
+  app.innerHTML = `<div class="card"><h2>Masuk</h2><p class="m">Masukkan kode siswa dari guru.</p>
+    <input id="kode" placeholder="Kode siswa" autocapitalize="none" autocomplete="username">
+    <button id="go">Masuk</button><p id="e">${esc(pesan)}</p></div>`;
+  const go = async () => {
+    const kode = $("#kode").value.trim().toLowerCase(); if (!kode) return;
+    $("#go").disabled = true; $("#e").textContent = "";
+    const { error } = await sb.auth.signInWithPassword({ email: `${kode}@${C.EMAIL_DOMAIN}`, password: kode });
+    if (error) { $("#go").disabled = false; return ($("#e").textContent = "Kode tidak dikenal. Periksa kembali."); }
+    beranda();
+  };
+  $("#go").onclick = go; $("#kode").onkeydown = (e) => { if (e.key === "Enter") go(); };
+}
+
+async function beranda() {
+  $("#out").hidden = false; app.innerHTML = `<p class="m">Memuat…</p>`;
+  const me = await sb.from("students").select("nama,kelas,nis");
+  if (me.error || me.data.length !== 1) { await sb.auth.signOut(); return login("Akun ini bukan akun siswa."); }
+  const [subs, school] = await Promise.all([
+    sb.from("submissions").select("id,benar,total,nilai,foto_path,exams(mapel,tanggal,jenis_ujian,semester,tahun_ajaran)").order("waktu_koreksi", { ascending: false }),
+    sb.from("school_settings").select("nama_sekolah").eq("id", 1).maybeSingle(),
+  ]);
+  if (subs.error) return (app.innerHTML = `<div class="card">Gagal memuat nilai: ${esc(subs.error.message)}</div>`);
+  if (school.error) return (app.innerHTML = `<div class="card">Gagal memuat nama sekolah: ${esc(school.error.message)}</div>`);
+  const s = me.data[0];
+  app.innerHTML = `<div class="card">${school.data?.nama_sekolah ? `<p class="m">${esc(school.data.nama_sekolah)}</p>` : ""}
+    <h2>${esc(s.nama)}</h2><p class="m">Kelas ${esc(s.kelas)} · NIS ${esc(s.nis)}</p></div>
+    <div class="card"><h3>Nilai Saya</h3>${subs.data.length ? `<table><tr><th>Mapel</th><th>Tanggal</th><th>Benar</th><th>Nilai</th><th></th></tr>
+    ${subs.data.map((x) => `<tr><td>${esc(x.exams?.jenis_ujian)}${x.exams?.semester ? ` ${esc(x.exams.semester)}` : ""}<br><span class="m">${esc(x.exams?.mapel)}${x.exams?.tahun_ajaran ? ` · ${esc(x.exams.tahun_ajaran)}` : ""}</span></td><td>${esc(x.exams?.tanggal)}</td><td>${x.benar}/${x.total}</td><td><b>${x.nilai}</b></td><td><button class="g" data-i="${x.id}">Detail</button></td></tr>`).join("")}</table>` : `<p class="m">Belum ada nilai.</p>`}</div><div id="d"></div>`;
+  app.onclick = (e) => { const i = e.target.dataset?.i; if (i) detail(subs.data.find((x) => x.id == i)); };
+}
+
+async function detail(x) {
+  const d = $("#d"); d.innerHTML = `<div class="card m">Memuat detail…</div>`;
+  const [a, f] = await Promise.all([
+    sb.from("submission_answers").select("no_soal,jawaban_siswa,benar").eq("submission_id", x.id).order("no_soal"),
+    x.foto_path ? sb.storage.from(C.BUCKET).createSignedUrl(x.foto_path, 600) : Promise.resolve({ data: null }),
+  ]);
+  if (a.error) {
+    d.innerHTML = `<div class="card">Gagal memuat detail jawaban: ${esc(a.error.message)}</div>`;
+    return;
+  }
+  const foto = f.error
+    ? `<p class="bad">Gagal membuka foto: ${esc(f.error.message)}</p>`
+    : (f.data?.signedUrl ? `<h3>Lembar jawaban saya</h3><img src="${esc(f.data.signedUrl)}" alt="Foto lembar jawaban">` : "");
+  d.innerHTML = `<div class="card"><h3>${esc(x.exams?.jenis_ujian)}${x.exams?.semester ? ` ${esc(x.exams.semester)}` : ""}${x.exams?.tahun_ajaran ? ` · ${esc(x.exams.tahun_ajaran)}` : ""} — ${esc(x.exams?.mapel)} — ${x.nilai}</h3><p class="m">${x.benar} benar dari ${x.total} soal</p>
+    <div class="grid">${a.data.map((r) => `<div class="c ${r.benar ? "" : "s"}"><b>${r.no_soal}</b> ${r.jawaban_siswa ? r.jawaban_siswa.toUpperCase() : "–"} <span class="${r.benar ? "ok" : "bad"}">${r.benar ? "✔" : "✘"}</span></div>`).join("")}</div>
+    ${foto}</div>`;
+  d.scrollIntoView({ behavior: "smooth" });
+}
+
+$("#out").onclick = async (e) => { e.preventDefault(); await sb.auth.signOut(); login(); };
+sb.auth.getSession().then(({ data }) => (data.session ? beranda() : login()));
+</script></body></html>
